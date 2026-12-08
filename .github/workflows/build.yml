@@ -13,9 +13,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
-        with:
-          packages: 'platform-tools'
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
@@ -37,22 +34,22 @@ jobs:
           rm -rf work && mkdir work
           unzip -q incoming/project.zip -d work
           SETTINGS=$(find work -maxdepth 4 \( -name settings.gradle -o -name settings.gradle.kts \) | head -n1)
-          if [ -z "$SETTINGS" ]; then echo "settings.gradle পাওয়া যায়নি"; exit 1; fi
+          if [ -z "$SETTINGS" ]; then echo "settings.gradle not found"; exit 1; fi
           echo "ROOT=$(dirname "$SETTINGS")" >> "$GITHUB_ENV"
       - name: Build
         working-directory: ${{ env.ROOT }}
         run: |
           if [ -f gradlew ]; then
             chmod +x gradlew
-            ./gradlew assembleDebug --no-daemon --stacktrace
+            ./gradlew assembleDebug --no-daemon
           else
-            gradle assembleDebug --no-daemon --stacktrace
+            gradle assembleDebug --no-daemon
           fi
       - name: Publish APK
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           APK=$(find "$ROOT" -path '*build/outputs/apk/*' -name '*.apk' | head -n1)
-          if [ -z "$APK" ]; then echo "APK পাওয়া যায়নি"; exit 1; fi
+          if [ -z "$APK" ]; then echo "APK not found"; exit 1; fi
           cp "$APK" "app-${{ github.run_number }}.apk"
           gh release create "build-${{ github.run_number }}" "app-${{ github.run_number }}.apk" --title "Build ${{ github.run_number }}" --notes "auto build"

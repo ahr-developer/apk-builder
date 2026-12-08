@@ -9,6 +9,11 @@ on:
         options:
           - debug
           - release
+          - aab
+      own_key:
+        description: Sign release APK with keys/release.keystore
+        default: false
+        type: boolean
       gradle_version:
         description: Gradle version (used when the project has no gradlew)
         default: '8.9'
@@ -41,6 +46,23 @@ jobs:
             git push
           fi
           cp keys/debug.keystore ~/.android/debug.keystore
+      - name: Release key
+        if: ${{ inputs.variant == 'aab' || inputs.own_key == true }}
+        run: |
+          if [ ! -f keys/release.keystore ]; then
+            mkdir -p keys
+            PASS=$(openssl rand -hex 16)
+            keytool -genkey -noprompt -keystore keys/release.keystore -storepass "$PASS" -alias release -keypass "$PASS" -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Release,O=ZipBuilder,C=US"
+            printf '%s' release > keys/release.alias
+            printf '%s' "$PASS" > keys/release.storepass
+            printf '%s' "$PASS" > keys/release.keypass
+            git config user.name "github-actions"
+            git config user.email "actions@github.com"
+            git add keys
+            git commit -m "add release key"
+            git push
+          fi
+          keytool -list -keystore keys/release.keystore -storepass:file keys/release.storepass > /dev/null || { echo "Release key cannot be opened. Check the keystore password."; exit 1; }
       - name: Unzip project
         run: |
           rm -rf work && mkdir work
@@ -53,26 +75,43 @@ jobs:
         env:
           VARIANT: ${{ inputs.variant }}
         run: |
-          if [ "$VARIANT" = "release" ]; then TASK=assembleRelease; else TASK=assembleDebug; fi
+          case "$VARIANT" in
+            release) TASK=assembleRelease ;;
+            aab) TASK=bundleRelease ;;
+            *) TASK=assembleDebug ;;
+          esac
           if [ -f gradlew ]; then
             chmod +x gradlew
             ./gradlew "$TASK" --no-daemon --build-cache --stacktrace
           else
             gradle "$TASK" --no-daemon --build-cache --stacktrace
           fi
-      - name: Publish APK
+      - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
           VARIANT: ${{ inputs.variant }}
+          OWN_KEY: ${{ inputs.own_key }}
         run: |
-          APK=$(find "$ROOT" -path '*build/outputs/apk/*' -path "*/$VARIANT/*" -name '*.apk' | head -n1)
-          if [ -z "$APK" ]; then echo "APK not found"; exit 1; fi
-          OUT="app-${{ github.run_number }}.apk"
-          case "$APK" in
-            *unsigned*)
-              SIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n1)
-              "$SIGNER" sign --ks keys/debug.keystore --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey --out "$OUT" "$APK"
-              ;;
-            *) cp "$APK" "$OUT" ;;
-          esac
+          if [ "$VARIANT" = "aab" ]; then
+            AAB=$(find "$ROOT" -path '*build/outputs/bundle/release/*' -name '*.aab' | head -n1)
+            if [ -z "$AAB" ]; then echo "AAB not found"; exit 1; fi
+            OUT="app-${{ github.run_number }}.aab"
+            cp "$AAB" "$OUT"
+            jarsigner -keystore keys/release.keystore -storepass:file keys/release.storepass -keypass:file keys/release.keypass -sigalg SHA256withRSA -digestalg SHA-256 "$OUT" "$(cat keys/release.alias)"
+          else
+            APK=$(find "$ROOT" -path '*build/outputs/apk/*' -path "*/$VARIANT/*" -name '*.apk' | head -n1)
+            if [ -z "$APK" ]; then echo "APK not found"; exit 1; fi
+            OUT="app-${{ github.run_number }}.apk"
+            case "$APK" in
+              *unsigned*)
+                SIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n1)
+                if [ "$OWN_KEY" = "true" ]; then
+                  "$SIGNER" sign --ks keys/release.keystore --ks-pass file:keys/release.storepass --key-pass file:keys/release.keypass --ks-key-alias "$(cat keys/release.alias)" --out "$OUT" "$APK"
+                else
+                  "$SIGNER" sign --ks keys/debug.keystore --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey --out "$OUT" "$APK"
+                fi
+                ;;
+              *) cp "$APK" "$OUT" ;;
+            esac
+          fi
           gh release create "build-${{ github.run_number }}" "$OUT" --title "Build ${{ github.run_number }}" --notes "auto build ($VARIANT)"

@@ -1,6 +1,18 @@
 name: Build APK
 on:
   workflow_dispatch:
+    inputs:
+      variant:
+        description: Build type
+        default: debug
+        type: choice
+        options:
+          - debug
+          - release
+      gradle_version:
+        description: Gradle version (used when the project has no gradlew)
+        default: '8.9'
+        type: string
 permissions:
   contents: write
 jobs:
@@ -15,7 +27,7 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.9'
+          gradle-version: ${{ inputs.gradle_version }}
       - name: Stable signing key
         run: |
           mkdir -p ~/.android
@@ -38,18 +50,29 @@ jobs:
           echo "ROOT=$(dirname "$SETTINGS")" >> "$GITHUB_ENV"
       - name: Build
         working-directory: ${{ env.ROOT }}
+        env:
+          VARIANT: ${{ inputs.variant }}
         run: |
+          if [ "$VARIANT" = "release" ]; then TASK=assembleRelease; else TASK=assembleDebug; fi
           if [ -f gradlew ]; then
             chmod +x gradlew
-            ./gradlew assembleDebug --no-daemon
+            ./gradlew "$TASK" --no-daemon --stacktrace
           else
-            gradle assembleDebug --no-daemon
+            gradle "$TASK" --no-daemon --stacktrace
           fi
       - name: Publish APK
         env:
           GH_TOKEN: ${{ github.token }}
+          VARIANT: ${{ inputs.variant }}
         run: |
-          APK=$(find "$ROOT" -path '*build/outputs/apk/*' -name '*.apk' | head -n1)
+          APK=$(find "$ROOT" -path '*build/outputs/apk/*' -path "*/$VARIANT/*" -name '*.apk' | head -n1)
           if [ -z "$APK" ]; then echo "APK not found"; exit 1; fi
-          cp "$APK" "app-${{ github.run_number }}.apk"
-          gh release create "build-${{ github.run_number }}" "app-${{ github.run_number }}.apk" --title "Build ${{ github.run_number }}" --notes "auto build"
+          OUT="app-${{ github.run_number }}.apk"
+          case "$APK" in
+            *unsigned*)
+              SIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n1)
+              "$SIGNER" sign --ks keys/debug.keystore --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey --out "$OUT" "$APK"
+              ;;
+            *) cp "$APK" "$OUT" ;;
+          esac
+          gh release create "build-${{ github.run_number }}" "$OUT" --title "Build ${{ github.run_number }}" --notes "auto build ($VARIANT)"

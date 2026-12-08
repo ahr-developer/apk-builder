@@ -56,9 +56,9 @@ jobs:
           if [ "$VARIANT" = "release" ]; then TASK=assembleRelease; else TASK=assembleDebug; fi
           if [ -f gradlew ]; then
             chmod +x gradlew
-            ./gradlew "$TASK" --no-daemon --stacktrace
+            ./gradlew "$TASK" --no-daemon --build-cache --stacktrace
           else
-            gradle "$TASK" --no-daemon --stacktrace
+            gradle "$TASK" --no-daemon --build-cache --stacktrace
           fi
       - name: Publish APK
         env:
